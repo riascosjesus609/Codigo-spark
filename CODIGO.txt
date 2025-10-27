@@ -1,0 +1,54 @@
+# Para cargar el conjunto de datos se ingresa el siguiente código
+
+df = spark.read.csv("https://www.datos.gov.co/api/views/mcec-87by/rows.csv", header=True, inferSchema=True)
+df.show(5)
+# Realizar operaciones de limpieza, transformación y análisis exploratorio de datos (EDA) utilizando RDDs o DataFrames.
+
+# Eliminar columnas vacías o irrelevantes
+df_clean = df.dropna(how="any")
+# Renombrar columnas si es necesario
+df_clean = df_clean.withColumnRenamed("Nombre de la estación", "Estacion")
+# Análisis exploratorio
+df_clean.describe().show()
+df_clean.groupBy("Estacion").count().show()
+
+# Almacenar los resultados procesados.
+df_clean.write.mode("overwrite").parquet("resultados/estaciones_limpias.parquet")
+
+# Configurar un topic en Kafka para simular la llegada de datos en tiempo real (usar un generador de datos).
+kafka-topics.sh --create --topic estaciones-transporte --bootstrap-server localhost:9092 --partitions 1 --replication-factor 1
+from kafka import KafkaProducer
+import time
+import json
+producer = KafkaProducer(bootstrap_servers='localhost:9092',
+ value_serializer=lambda v: json.dumps(v).encode('utf-8'))
+data = [{"Estacion": "Portal Norte", "Pasajeros": 1200}, {"Estacion": "Banderas", "Pasajeros": 950}]
+for item in data:
+producer.send("estaciones-transporte", value=item)
+time.sleep(1)
+
+# Realizar algún tipo de procesamiento o análisis sobre los datos en tiempo real (contar eventos, calcular estadísticas, etc.).
+
+from pyspark.sql.functions import from_json, col
+from pyspark.sql.types import StructType, StringType, IntegerType
+schema = StructType() \
+    .add("Estacion", StringType()) \
+    .add("Pasajeros", IntegerType())
+stream_df = spark.readStream \
+    .format("kafka") \
+    .option("kafka.bootstrap.servers", "localhost:9092") \
+    .option("subscribe", "estaciones-transporte") \
+    .load()
+parsed_df = stream_df.selectExpr("CAST(value AS STRING)") \
+    .select(from_json(col("value"), schema).alias("data")) \
+    .select("data.*")
+
+
+# Contar eventos por estación
+conteo = parsed_df.groupBy("Estacion").count()
+# Mostrar resultados en consola
+query = conteo.writeStream \
+    .outputMode("complete") \
+    .format("console") \
+    .start()
+query.awaitTermination()
